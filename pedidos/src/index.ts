@@ -1,139 +1,123 @@
 import express, {Request, Response} from "express";
 import {randomUUID} from "node:crypto";
-import {contarPrimos} from "./calculo";
 import {Worker} from "node:worker_threads";
 import path from "node:path"
 import { llamarConReintentos, aHttp } from "./inventario-grpc";
 
 const PORT= Number(process.env.PORT?? 3000);
-const INVENTARIO_URL= process.env.INVENTARIO_URL ?? "http://localhost:3001";
 const TIMEOUT_MS = Number(process.env.TIMEOUT_MS ?? 2000);
-const REPORTE_N =Number(process.env.REPORTE_N?? 8_000_000)
+const SISTEMA = "MariscosCrucita";
+const REPORTE_N = Number(process.env.REPORTE_N ?? 25_000_000);
 
-interface Pedido {
-    id: string;
-    clave: string;
-    sku: string;
-    cantidad: number;
-    creadoEn: string;
+const TURNOS_TARJETA = [
+  { id: "ALMUERZO-SAB", cupo: 80 },
+  { id: "CENA-SAB", cupo: 12 },
+  { id: "ALMUERZO-DOM", cupo: 0 },
+
+];
+interface Reserva {
+  id: string;
+  clave: string;
+  turno: string;
+  personas: number;
+  cliente: string;
+  creadoEn: string;
 }
 
-const pedidos: Pedido []=[];
-const pedidoPorClave = new Map<string, Pedido>();
+const reservas: Reserva[] = [];
+const reservaPorClave = new Map<string, Reserva>();
 const enProceso = new Set<string>();
 const app= express();
 app.use(express.json());
 
 app.get ("/health",(_req: Request, res: Response) =>{
 
-    res.json({status:"ok",servicio: "pedidos"});
+    res.json({ status: "ok", servicio: "reservas", sistema: SISTEMA, rev: "TGA-7" });
 });
 
-app.get("/pedidos",(_req: Request, res: Response) =>{
+app.get("/turnos/:id", async (req: Request<{ id: string }>, res: Response) => {
+  try {
+    const s = await llamarConReintentos<{ sku: string; disponible: number }>("ConsultarStock", { sku: req.params.id });
+    res.json({ id: s.sku, disponible: s.disponible });
+  } catch (error) {
+    const { status, cuerpo } = aHttp(error);
+    res.status(status).json(cuerpo);
+  }
+});
 
-    res.json(pedidos);
+app.get("/reservas",(_req: Request, res: Response) =>{
+
+    res.json(reservas);
 
 });
 
-app.post("/pedidos",async(req: Request, res: Response )=>{
-const {sku, cantidad}= req.body??{};
-if (typeof sku !== "string" || !Number.isInteger(cantidad) || cantidad <=0){
-     res.status(400).json ({error: " tipos de datos incorrectos o cantidad negativa"});
-     return;
-}
-
-const clave = req.get("Idempotency-Key")?.trim() || randomUUID();
-
-const previo = pedidoPorClave.get(clave);
-if (previo) {
-    if (previo.sku === sku && previo.cantidad === cantidad) {
-        console.log("[pedidos] clave " + clave + " repetida, devuelvo el mismo pedido");
-        res.set("Idempotent-Replayed", "true").status(201).json(previo);
-        return;
-    }
-    console.log("[pedidos] clave " + clave + " ya usada con otros datos -> 422");
-    res.status(422).json({ error: "CLAVE_REUTILIZADA", motivo: "la clave " + clave + " ya se uso con otro sku o cantidad", pedido: previo });
+app.post("/reservas", async (req: Request, res: Response) => {
+  const { turno, personas, cliente } = req.body ?? {};
+  if (typeof turno !== "string" || !turno.trim() || typeof cliente !== "string" || !cliente.trim() || !Number.isInteger(personas) || personas <= 0) {
+    res.status(400).json({ error: "DATOS_INVALIDOS", motivo: "turno y cliente son texto, personas un entero mayor que 0" });
     return;
-}
+  }
 
-if (enProceso.has(clave)) {
-    console.log("[pedidos] clave " + clave + " todavia en proceso -> 409");
-    res.status(409).json({ error: "EN_PROCESO", motivo: "ya hay un pedido con la clave " + clave + " procesandose" });
-    return;
-}
+  const clave = req.get("Idempotency-Key")?.trim() || randomUUID();
 
-enProceso.add(clave);
-const inicio = performance.now();
-
-try {
-  await llamarConReintentos("Reservar", { sku, cantidad, clave });
-  const pedido: Pedido = { id: randomUUID(), clave, sku, cantidad, creadoEn: new Date().toISOString() };
-  pedidos.push(pedido);
-  pedidoPorClave.set(clave, pedido);
-  console.log("[pedidos] pedido creado " + pedido.id + " clave " + clave);
-  res.status(201).json(pedido);
-} catch (error) {
-  const duracionMs = Math.round(performance.now() - inicio);
-  const { status, cuerpo } = aHttp(error);
-  console.error("[pedidos] " + cuerpo.error + ": " + cuerpo.motivo);
-  res.status(status).json({ ...cuerpo, clave, duracionMs });
-} finally {
-  enProceso.delete(clave);
-}
-});
-
-app.get("/cuadre/:sku", async (req: Request<{sku: string}>, res: Response) => {
-    const sku = req.params.sku;
-    try {
-        const r = await fetch(INVENTARIO_URL + "/stock/" + encodeURIComponent(sku), { signal: AbortSignal.timeout(5000) });
-        if (!r.ok) {
-            res.status(r.status).json(await r.json());
-            return;
-        }
-        const { inicial, disponible } = await r.json() as { inicial: number; disponible: number };
-        const enPedidos = pedidos.filter((p) => p.sku === sku).reduce((t, p) => t + p.cantidad, 0);
-        res.json({ sku, stockInicial: inicial, stockActual: disponible, enPedidos, fantasma: inicial - disponible - enPedidos });
-    } catch (error) {
-        res.status(503).json({ error: "inventario no disponible", motivo: String(error) });
+  const previa = reservaPorClave.get(clave);
+  if (previa) {
+    if (previa.turno === turno && previa.personas === personas && previa.cliente === cliente) {
+      res.set("Idempotent-Replayed", "true").status(201).json(previa);
+      return;
     }
+    res.status(422).json({ error: "CLAVE_REUTILIZADA", motivo: "la clave " + clave + " ya se uso con otros datos" });
+    return;
+  }
+
+  if (enProceso.has(clave)) {
+    res.status(409).json({ error: "CLAVE_EN_CURSO", motivo: "la reserva con la clave " + clave + " sigue en proceso" });
+    return;
+  }
+
+  if (turno === "CENA-SAB" && personas < 4) {
+    res.status(422).json({ error: "REGLA_NEGOCIO", motivo: "para CENA-SAB cada reserva debe ser de al menos 4 personas" });
+    return;
+  }
+
+  enProceso.add(clave);
+  try {
+    await llamarConReintentos("Reservar", { sku: turno, cantidad: personas, clave, solicitante: cliente });
+    const reserva: Reserva = { id: randomUUID(), clave, turno, personas, cliente, creadoEn: new Date().toISOString() };
+    reservas.push(reserva);
+    reservaPorClave.set(clave, reserva);
+    console.log("[reservas] creada " + reserva.id + " clave " + clave);
+    res.status(201).json(reserva);
+  } catch (error) {
+    const { status, cuerpo } = aHttp(error);
+    console.error("[reservas] " + cuerpo.error + ": " + cuerpo.motivo);
+    res.status(status).json(cuerpo);
+  } finally {
+    enProceso.delete(clave);
+  }
 });
 
-    function leerN(req: Request):number{
-        const n = Number(req.query.n ?? REPORTE_N);
-        return Number.isInteger(n) && n>0 && n<=50_000_000 ? n : REPORTE_N;
-    };
 
-app.get("/reporte/bloqueante",(req: Request, res: Response )=>{
-    const n= leerN(req);
-    const inicio= performance.now();
-    const primos= contarPrimos(n);
-    const duracionMs=Math.round(performance.now()-inicio);
-    res.json({modo:"bloqueando",n, primos, duracionMs});
+function reporteEnWorker(n: number): Promise<object> {
+  return new Promise((resolve, reject) => {
+    const archivo = path.join(__dirname, "worker-reporte" + path.extname(__filename));
+    const w = new Worker(archivo, { workerData: { sistema: SISTEMA, n, recursos: TURNOS_TARJETA } });
+    w.once("message", resolve);
+    w.once("error", reject);
+  });
+}
+
+app.get("/reporte", async (req: Request, res: Response) => {
+  const n = req.query.n === undefined ? REPORTE_N : Number(req.query.n);
+  if (!Number.isInteger(n) || n <= 0) {
+    res.status(400).json({ error: "DATOS_INVALIDOS", motivo: "n debe ser un entero mayor que 0" });
+    return;
+  }
+  const inicio = performance.now();
+  const resultado = await reporteEnWorker(n);
+  res.json({ ...resultado, duracionMs: Math.round(performance.now() - inicio) });
 });
 
-function contarPrimosenWorker(n:number): Promise<number>{
-
-    return new Promise (( resolve,reject)=>{
-            const archivo = path.join (__dirname, "worker-reporte.js");
-            const w= new Worker(archivo, {workerData:{n}});
-        w.once("message",(primos: number) => resolve(primos) );
-        w.once("error",reject);
-
-        });
-
-};
-
-app.get("/reporte/worker", async (req: Request, res: Response )=>{
- const n= leerN(req);
-    const inicio= performance.now();
-    const primos= await contarPrimosenWorker(n);
-    const duracionMs=Math.round(performance.now()-inicio);
-    res.json({modo:"worker",n, primos, duracionMs});
-
+app.listen(PORT, () => {
+  console.log("servicio de reservas de " + SISTEMA + " escuchando en el puerto: " + PORT + " timeout: " + TIMEOUT_MS + "ms");
 });
-
-app.listen(PORT,()=>{
-
-console.log("servivio de pedidos escuchando en el puerto: "+PORT+ " inventario: "+INVENTARIO_URL+ " timeout: "+TIMEOUT_MS+"ms");
-
-});
