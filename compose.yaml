@@ -1,6 +1,8 @@
 services:
   inventario:
     build: ./inventario
+    environment:
+      RETARDO_MS: "0"
     ports:
       - "3001:3001"
       - "50051:50051"
@@ -14,9 +16,9 @@ services:
     build: ./pedidos
     environment:
       INVENTARIO_GRPC: "inventario:50051"
-      INVENTARIO_URL: "http://inventario:3001"
     depends_on:
-      - inventario
+      inventario:
+        condition: service_healthy
     ports:
       - "3000:3000"
     healthcheck:
