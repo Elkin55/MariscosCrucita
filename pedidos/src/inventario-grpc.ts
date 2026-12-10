@@ -60,5 +60,6 @@ export function aHttp(e: unknown) {
   if (typeof err.code !== "number") {
     return { status: 500, cuerpo: { error: "ERROR_INTERNO", motivo: String(e) } };
   }
-  return { status: HTTP_DE[err.code] ?? 502, cuerpo: { error: grpc.status[err.code], motivo: err.details } };
+  const nombre = err.code === grpc.status.INVALID_ARGUMENT ? "DATOS_INVALIDOS" : grpc.status[err.code];
+  return { status: HTTP_DE[err.code] ?? 502, cuerpo: { error: nombre, motivo: err.details } };
 }

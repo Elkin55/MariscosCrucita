@@ -3,14 +3,16 @@ import { iniciarGrpc, caos } from "./grpc";
 
 const PORT= Number(process.env.PORT??3001);
 
-const RETARDO_MS=Number(process.env.RETARDO_MS??1000);
-const stock= new Map<string,number>([
-["Laptop-14",5],
-["MOUSE-USB",40],
-["TECLADO-ES",12],
-["MONITOR-24",0],
-["SALTOS-USB",25]
-
+const RETARDO_MS=Number(process.env.RETARDO_MS??0);
+const stock = new Map<string, number>([
+  ["ALMUERZO-SAB", 80],
+  ["CENA-SAB", 12],
+  ["ALMUERZO-DOM", 0],
+  ["DESAYUNO-SAB", 30],
+  ["CENA-VIE", 20],
+  ["ALMUERZO-VIE", 40],
+  ["CENA-DOM", 15],
+  ["DESAYUNO-DOM", 25],
 ]);
 const stockInicial = new Map(stock);
 const esperar = (ms:number)=> new Promise <void>((r)=> setTimeout(r,ms));
@@ -18,7 +20,7 @@ const app= express();
 
 app.get("/health",(_req: Request, res: Response) =>{
 
-    res.json({status:"ok",servicio: "inventario"});
+    res.json({status:"ok",servicio: "turnos"});
 });
 
 app.post("/caos",(req:Request, res: Response)=>{

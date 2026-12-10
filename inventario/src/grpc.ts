@@ -22,7 +22,8 @@ interface Stock {
 interface SolicitudReserva {
   sku: string;
   cantidad: number;
-  clave: string
+  clave: string;
+  solicitantes : string
 }
 
 interface Reserva {
@@ -112,4 +113,4 @@ export function iniciarGrpc(stock: Map<string, number>, retardoMs: number) {
     if (err) throw err;
     console.log("gRPC de inventario escuchando en el puerto: " + GRPC_PORT);
   });
-}
+}
